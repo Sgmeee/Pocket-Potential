@@ -242,6 +242,7 @@ h1,h2,h3{font-family:var(--display);font-weight:500;margin:0;text-wrap:balance;l
 .runcard{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1.5px dashed var(--line)}
 .runcard .who{flex:none;width:36px;height:36px;border-radius:50%;border:2px solid var(--outline);overflow:hidden;background:var(--panel2);display:grid;place-items:center;font-family:var(--display)}
 .runcard .who img{width:100%;height:100%;object-fit:cover}
+.runcard.mine{background:var(--panel2);border-radius:12px;padding-left:8px;padding-right:8px}
 .runcard .rc{flex:1;min-width:0;font-size:13px}
 .runcard .rc b{display:block;font-family:var(--display);font-weight:500;font-size:14.5px}
 .runcard .rc span{color:var(--ink2)}
@@ -5351,7 +5352,7 @@ function renderTitle(saved){
     <div class="menu">
       ${saved?`<button class="btn" data-act="continue">Continue — age ${saved.age} · ${esc(STAGES[saved.meta.stageIdx]?STAGES[saved.meta.stageIdx].title:'')}</button>`:''}
       <button class="btn ${saved?'ghost':''}" data-act="new">${saved?'Start a new life':'Start your life'}</button>
-      <div class="btnrow" style="margin-top:0"><button class="btn ghost" data-act="history">My games</button>${window.claude?'<button class="btn ghost" data-act="board">Leaderboard</button>':''}</div>
+      <div class="btnrow" style="margin-top:0"><button class="btn ghost" data-act="history">My games</button>${boardAvailable()?'<button class="btn ghost" data-act="board">Leaderboard</button>':''}</div>
     </div>
     <p class="tagline" style="font-size:13px;margin-top:16px">There are 7 ending characters (1 is secret) — you only find out which one you are at age 90</p>
     <div class="savestate" id="savestate" style="justify-content:center;margin-top:14px"></div>`);
@@ -5517,7 +5518,7 @@ function renderEnding(){
       <div class="sublabel">Decisions that missed</div><div class="declist">${worst.map(decRow).join('')||'<div class="empty">No clear mistakes</div>'}</div></section>
     <div class="savestate" id="endsave" style="justify-content:center;margin-top:14px"><span class="dot"></span>${S.meta._saved===true?'This game\'s result is saved':S.meta._saved===false?'This game\'s result was not saved':'Saving…'}</div>
     <div class="btnrow"><button class="btn" data-act="new" data-again="1">Play Again</button></div>
-    <div class="btnrow"><button class="btn ghost" data-act="history">My games</button>${window.claude?'<button class="btn ghost" data-act="board">Leaderboard</button>':''}</div>`);
+    <div class="btnrow"><button class="btn ghost" data-act="history">My games</button>${boardAvailable()?'<button class="btn ghost" data-act="board">Leaderboard</button>':''}</div>`);
 }
 function openCharSheet(k){
   const ch=characterResult(), r=ch.rules.find(x=>x.k===k), i=ch.rules.indexOf(r), C=CHARS[k];
@@ -5547,14 +5548,33 @@ async function renderHistory(){
   box.innerHTML=runs.length?runs.map(r=>`<div class="runcard"><div class="who">${r.lit}</div><div class="rc"><b>${esc((CHARS[r.character]||{}).name||'')}</b><span>${new Date(r.finishedAt).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'2-digit'})} · risk ${sgn(r.risk)}</span></div><div class="sc">${bahtS(r.nw)}<small>at age 90</small></div></div>`).join('')
     :`<div class="empty">No finished lives yet — play to age 90 and your result will appear here</div>`;
 }
+// Leaderboard: on claude.ai it uses the artifact's shared storage; on your own website it reads your Google Sheet
+function sheetUrl(){ try{ return (typeof STATS_URL==='string' && /^https:\/\//.test(STATS_URL)) ? STATS_URL : ''; }catch(e){ return ''; } }
+function boardAvailable(){ return !!(window.claude || sheetUrl()); }
+async function sheetBoard(){
+  const url=sheetUrl(); if(!url) return null;
+  const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),12000);
+  try{ const res=await fetch(url+(url.includes('?')?'&':'?')+'action=leaderboard',{signal:ctl.signal,cache:'no-store'});
+    const d=await res.json(); return Array.isArray(d.rows)?d.rows:null; }
+  catch(e){ return null; } finally{ clearTimeout(t); }
+}
 async function renderBoard(){
-  render(`<div class="stagehead"><div><span class="chip">Everyone who opens this game can see it</span><h1>Leaderboard</h1></div></div><p style="color:var(--ink2);font-size:13.5px;margin:8px 0 0">Each player's best result, ranked by money-knowledge score</p><div class="part" id="board"><div class="empty">Loading…</div></div><div class="btnrow"><button class="btn ghost" data-act="home">Back to start</button></div>`);
-  const rows=await listBoard(); const box=$('#board'); if(!box) return;
-  if(rows==null){ box.innerHTML='<div class="empty">The leaderboard works when the game is opened on claude.ai while signed in</div>'; return; }
-  if(!rows.length){ box.innerHTML='<div class="empty">Nobody has finished yet — be the first on the board</div>'; return; }
+  render(`<div class="stagehead"><div><span class="chip">Everyone who plays can see it</span><h1>Leaderboard</h1></div></div><p style="color:var(--ink2);font-size:13.5px;margin:8px 0 0">Each nickname's best finished game, ranked by money-knowledge score (ties go to the higher net worth)</p><div class="part" id="board"><div class="empty">Loading…</div></div><div class="btnrow"><button class="btn ghost" data-act="home">Back to start</button></div>`);
+  const box=()=>$('#board');
+  if(!window.claude && sheetUrl()){
+    const rows=await sheetBoard(); if(!box()) return;
+    if(rows==null){ box().innerHTML='<div class="empty">Couldn\'t load the leaderboard right now — check your internet and try again</div>'; return; }
+    if(!rows.length){ box().innerHTML='<div class="empty">Nobody with a nickname has finished yet — type a nickname on the start screen and be the first on the board</div>'; return; }
+    const me=rememberedNick().trim().toLowerCase();
+    box().innerHTML=rows.map((r,i)=>`<div class="runcard${String(r.name||'').toLowerCase()===me&&me?' mine':''}"><div class="who">${i+1}</div><div class="rc"><b>${esc(r.name||'Player')}${String(r.name||'').toLowerCase()===me&&me?' (you)':''}</b><span>${esc((CHARS[r.character]||{}).name||'')} · played ${Number(r.runs)||1} ${Number(r.runs)===1?'time':'times'}</span></div><div class="sc">${Number(r.lit)||0}<small>${bahtS(Number(r.nw)||0)}</small></div></div>`).join('');
+    return;
+  }
+  const rows=await listBoard(); if(!box()) return;
+  if(rows==null){ box().innerHTML='<div class="empty">The leaderboard works when the game is opened on claude.ai while signed in</div>'; return; }
+  if(!rows.length){ box().innerHTML='<div class="empty">Nobody has finished yet — be the first on the board</div>'; return; }
   let ps={}; try{ if(store.user) ps=await store.user.profiles(rows.map(r=>r.id)); }catch(e){}
-  box.innerHTML=rows.map((r,i)=>{ const p=ps[r.id]||{}; return `<div class="runcard"><div class="who">${p.avatarUrl?`<img alt="" src="${esc(p.avatarUrl)}">`:(i+1)}</div><div class="rc"><b class="nm"></b><span>${esc((CHARS[r.character]||{}).name||'')} · played ${r.runs||1} times</span></div><div class="sc">${r.lit}<small>${bahtS(r.nw)}</small></div></div>`; }).join('');
-  box.querySelectorAll('.nm').forEach((el,i)=>{ const p=ps[rows[i].id]||{}; el.textContent=(i+1)+'. '+(p.name||(p.isMe?'You':'Player')); });
+  box().innerHTML=rows.map((r,i)=>{ const p=ps[r.id]||{}; return `<div class="runcard"><div class="who">${p.avatarUrl?`<img alt="" src="${esc(p.avatarUrl)}">`:(i+1)}</div><div class="rc"><b class="nm"></b><span>${esc((CHARS[r.character]||{}).name||'')} · played ${r.runs||1} times</span></div><div class="sc">${r.lit}<small>${bahtS(r.nw)}</small></div></div>`; }).join('');
+  box().querySelectorAll('.nm').forEach((el,i)=>{ const p=ps[rows[i].id]||{}; el.textContent=(i+1)+'. '+(p.name||(p.isMe?'You':'Player')); });
 }
 function openTrail(k){
   const T=(S.meta.trail&&S.meta.trail[k])||[];
